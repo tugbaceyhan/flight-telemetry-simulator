@@ -1,6 +1,8 @@
 import csv
 from pathlib import Path
 
+from validator import format_reasons, validate_record
+
 
 def parse_telemetry(filename: str = "telemetry_log.csv") -> None:
     file_path = Path(filename)
@@ -17,55 +19,85 @@ def parse_telemetry(filename: str = "telemetry_log.csv") -> None:
         "battery_v",
     ]
 
-    valid_records = []
-    corrupt_rows = []
+    numeric_fields = [
+        "elapsed_s",
+        "altitude_m",
+        "velocity_mps",
+        "temperature_c",
+        "battery_v",
+    ]
 
-    with open(file_path, mode="r", newline="", encoding="utf-8") as file:
-        reader = csv.DictReader(file)
+    valid_records: list[dict[str, float | str]] = []
+    corrupt_rows: list[tuple[int, dict[str, str | None], str]] = []
+    anomaly_rows: list[tuple[int, dict[str, float | str], str]] = []
+    prev_valid_record: dict[str, float] | None = None
 
-        # Sütun başlıkları eksik mi kontrol edelim
-        if not reader.fieldnames or not all(col in reader.fieldnames for col in required_fields):
-            print("Hata: CSV başlıkları beklenen formatta değil.")
+    with file_path.open(mode="r", encoding="utf-8", newline="") as csv_file:
+        reader = csv.DictReader(csv_file)
+
+        if reader.fieldnames is None:
+            print("Hata: CSV dosyası boş veya başlık satırı eksik.")
             return
 
-        for line_num, row in enumerate(reader, start=2):  # 1. satır başlık olduğu için 2'den başlar
+        missing_headers = [col for col in required_fields if col not in reader.fieldnames]
+        if missing_headers:
+            print(f"Hata: Eksik sütunlar var -> {missing_headers}")
+            return
+
+        for row_number, row in enumerate(reader, start=2):
             try:
-                # Herhangi bir beklenen alan None veya boşsa bozuk satır sayalım
-                if any(row.get(col) is None or str(row.get(col)).strip() == "" for col in required_fields):
-                    raise ValueError("Eksik sütun değeri")
+                numeric_record: dict[str, float] = {}
+                for field in numeric_fields:
+                    raw_val = row.get(field)
+                    if raw_val is None or raw_val.strip() == "":
+                        raise ValueError(f"boş alan: {field}")
+                    numeric_record[field] = float(raw_val)
 
-                record = {
-                    "timestamp": row["timestamp"].strip(),
-                    "elapsed_s": float(row["elapsed_s"]),
-                    "altitude_m": float(row["altitude_m"]),
-                    "velocity_mps": float(row["velocity_mps"]),
-                    "temperature_c": float(row["temperature_c"]),
-                    "battery_v": float(row["battery_v"]),
-                }
-                valid_records.append(record)
+                is_valid, reasons = validate_record(numeric_record, prev_valid_record)
 
-            except (ValueError, TypeError) as err:
-                corrupt_rows.append((line_num, row, str(err)))
+                if is_valid:
+                    full_record: dict[str, float | str] = {
+                        "timestamp": str(row.get("timestamp", "")),
+                        **numeric_record,
+                    }
+                    valid_records.append(full_record)
+                    prev_valid_record = numeric_record
+                else:
+                    anomaly_record: dict[str, float | str] = {
+                        "timestamp": str(row.get("timestamp", "")),
+                        **numeric_record,
+                    }
+                    anomaly_rows.append((row_number, anomaly_record, format_reasons(reasons)))
 
+            except (ValueError, TypeError) as exc:
+                corrupt_rows.append((row_number, row, str(exc)))
+
+    print("\n=== TELEMETRİ ANALİZ RAPORU (HAFTA 2) ===")
     print(f"Geçerli kayıt sayısı : {len(valid_records)}")
-    print(f"Bozuk / atlanan satır: {len(corrupt_rows)}")
+    print(f"Anomali kayıt sayısı : {len(anomaly_rows)}")
+    print(f"Bozuk satır sayısı   : {len(corrupt_rows)}")
+
+    if anomaly_rows:
+        print("\n--- Yakalanan Anomaliler (Fiziksel / Zaman) ---")
+        for row_num, _, reason_text in anomaly_rows:
+            print(f"Satır {row_num}: {reason_text}")
 
     if corrupt_rows:
-        print("\nAtlanan bozuk satırlar:")
-        for line_num, raw_row, reason in corrupt_rows:
-            print(f"  - Satır {line_num}: {raw_row} -> Sebep: {reason}")
+        print("\n--- Yakalanan Bozuk Satırlar (Tip / Format) ---")
+        for row_num, _, err_msg in corrupt_rows:
+            print(f"Satır {row_num}: {err_msg}")
 
     if valid_records:
-        max_alt_record = max(valid_records, key=lambda r: r["altitude_m"])
-        avg_velocity = sum(r["velocity_mps"] for r in valid_records) / len(valid_records)
-        min_battery = min(r["battery_v"] for r in valid_records)
-        duration_s = valid_records[-1]["elapsed_s"] - valid_records[0]["elapsed_s"]
+        max_altitude = max(float(r["altitude_m"]) for r in valid_records)
+        avg_velocity = sum(float(r["velocity_mps"]) for r in valid_records) / len(valid_records)
+        min_battery = min(float(r["battery_v"]) for r in valid_records)
 
-        print("\n--- Uçuş Özeti ---")
-        print(f"Toplam süre       : {duration_s:.1f} sn")
-        print(f"Maksimum irtifa   : {max_alt_record['altitude_m']:.2f} m (t = {max_alt_record['elapsed_s']:.1f} sn)")
-        print(f"Ortalama hız      : {avg_velocity:.2f} m/s")
-        print(f"En düşük batarya   : {min_battery:.2f} V")
+        print("\n--- Geçerli Veri Özeti ---")
+        print(f"Maksimum İrtifa : {max_altitude:.2f} m")
+        print(f"Ortalama Hız    : {avg_velocity:.2f} m/s")
+        print(f"Minimum Batarya : {min_battery:.2f} V")
+    else:
+        print("\nUyarı: Özet hesaplamak için geçerli kayıt bulunamadı.")
 
 
 if __name__ == "__main__":
