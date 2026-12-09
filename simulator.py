@@ -4,7 +4,7 @@ import random
 from datetime import datetime, timedelta
 
 
-def generate_telemetry(filename: str = "telemetry_log.csv", steps: int = 100) -> None: 
+def generate_telemetry(filename: str = "telemetry_log.csv", steps: int = 100) -> None:
     start_time = datetime(2026, 11, 25, 10, 0, 0)
     fieldnames = [
         "timestamp",
@@ -29,10 +29,23 @@ def generate_telemetry(filename: str = "telemetry_log.csv", steps: int = 100) ->
             temperature = 22.0 - (altitude * 0.0065) + random.uniform(-0.3, 0.3)
             battery = max(10.5, 16.8 - (phase * 1.4) + random.uniform(-0.05, 0.05))
 
-            # Ayrıştırıcıyı test etmek için bozuk veri satırı
+            # --- 3. HAFTA TEST ENJEKSİYONLARI ---
+            # 1) Sensör sıçraması (Barometre glitch: aniden +250m yukarı fırlama)
+            if i == 20:
+                altitude += 250.0
+
+            # 2) Ayrıştırıcıyı test etmek için formatı bozuk veri satırı
             if i == 37:
                 file.write("2026-11-25T10:00:18.500000,18.5,CORRUPT_DATA\n")
                 continue
+
+            # 3) Ani güç hattı voltaj çöküşü (Delta voltaj anomalisi)
+            if i == 55:
+                battery = 11.2
+
+            # 4) Fiziksel sınır dışı aşırı sıcaklık (Statik limit anomalisi)
+            if i == 75:
+                temperature = 145.0
 
             writer.writerow({
                 "timestamp": current_time.isoformat(),
@@ -46,4 +59,4 @@ def generate_telemetry(filename: str = "telemetry_log.csv", steps: int = 100) ->
 
 if __name__ == "__main__":
     generate_telemetry()
-    print("telemetry_log.csv başarıyla oluşturuldu.") 
+    print("telemetry_log.csv başarıyla oluşturuldu.")

@@ -9,6 +9,13 @@ TELEMETRY_LIMITS: dict[str, tuple[float, float]] = {
     "battery_v": (0.1, 25.2),          # Örnek: 6S pil aralığı (0.1V altı kopuk/ölü hat varsayımı)
 }
 
+# 3. Hafta: Ardışık iki paket arasındaki maksimum fiziksel değişim hızları (saniye başına)
+DELTA_LIMITS: dict[str, float] = {
+    "max_vertical_speed_mps": 60.0,    # Maksimum dikey hız değişimi (m/s)
+    "max_acceleration_mps2": 40.0,     # Maksimum ivme değişimi (m/s^2)
+    "max_voltage_drop_vps": 2.0,       # Saniyedeki maksimum voltaj düşüşü (V/s)
+}
+
 
 def validate_record(
     record: dict[str, float],
@@ -17,14 +24,14 @@ def validate_record(
     """
     Sayıya çevrilmiş tek bir telemetri kaydını:
     1) Fiziksel alt/üst sınırlar (sanity check),
-    2) Önceki kayda göre zamanın geriye gitmemesi (elapsed_s check)
+    2) Önceki kayda göre zaman akışı ve ani sensör sıçramaları (delta check)
     açısından kontrol eder.
     Dönüş: (gecerli_mi, sebep_listesi)
     """
     reasons: list[str] = []
 
     # 1. Fiziksel aralık kontrolü
-    for field, (min_val, max_val) in TELEMETRY_LIMITS.items():#Sınır değerlerini tek bir yerde toplar. İleride aracın hız sınırı değişirse kodun içindeki onlarca if satırını aramak yerine buradaki tek sayıyı değiştirirsin.
+    for field, (min_val, max_val) in TELEMETRY_LIMITS.items():
         if field not in record:
             reasons.append(f"missing_field:{field}")
             continue
@@ -35,15 +42,42 @@ def validate_record(
                 f"{field}_out_of_range({value})_not_in_[{min_val},{max_val}]"
             )
 
-    # 2. Zaman akışı kontrolü (önceki kayıt varsa)
+    # 2. Zaman akışı ve dinamik değişim (delta) kontrolü (önceki kayıt varsa)
     if prev_record is not None:
         current_elapsed = record.get("elapsed_s")
         previous_elapsed = prev_record.get("elapsed_s")
+
         if current_elapsed is not None and previous_elapsed is not None:
-            if current_elapsed < previous_elapsed:
+            dt = current_elapsed - previous_elapsed
+
+            if dt <= 0:
                 reasons.append(
-                    f"elapsed_time_went_backwards({previous_elapsed}->{current_elapsed})"
+                    f"elapsed_time_invalid({previous_elapsed}->{current_elapsed})"
                 )
+            else:
+                # 2a. İrtifa sıçrama kontrolü (Barometre / GPS glitch)
+                d_alt = abs(record["altitude_m"] - prev_record["altitude_m"])
+                vertical_speed = d_alt / dt
+                if vertical_speed > DELTA_LIMITS["max_vertical_speed_mps"]:
+                    reasons.append(
+                        f"altitude_spike(vertical_speed={vertical_speed:.1f}m/s)"
+                    )
+
+                # 2b. Hız sıçrama kontrolü (Pitot tüpü / IMU glitch)
+                d_vel = abs(record["velocity_mps"] - prev_record["velocity_mps"])
+                accel = d_vel / dt
+                if accel > DELTA_LIMITS["max_acceleration_mps2"]:
+                    reasons.append(
+                        f"velocity_spike(accel={accel:.1f}m/s2)"
+                    )
+
+                # 2c. Ani voltaj çöküşü (Güç hattı / ESC kısa devre anomalisi)
+                voltage_drop = prev_record["battery_v"] - record["battery_v"]
+                drop_rate = voltage_drop / dt
+                if drop_rate > DELTA_LIMITS["max_voltage_drop_vps"]:
+                    reasons.append(
+                        f"sudden_voltage_drop({prev_record['battery_v']}V->{record['battery_v']}V)"
+                    )
 
     is_valid = len(reasons) == 0
     return is_valid, reasons
